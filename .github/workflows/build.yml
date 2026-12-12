@@ -1,0 +1,58 @@
+name: Build APK
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip newest project zip
+        run: |
+          ZIP=$(ls *.zip | sort -V | tail -1)
+          echo "Using $ZIP"
+          rm -rf nlm
+          unzip -q "$ZIP"
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - run: npm install
+        working-directory: nlm
+      - run: npm test
+        working-directory: nlm
+      - run: node scripts/build-web.js
+        working-directory: nlm
+      - run: npx cap add android
+        working-directory: nlm
+      - run: node scripts/patch-android.js
+        working-directory: nlm
+      - run: npx cap sync android
+        working-directory: nlm
+      - name: Fixed signing key
+        env:
+          KS: ${{ secrets.NLM_KEYSTORE_B64 }}
+        run: |
+          mkdir -p ~/.android
+          if [ -n "$KS" ]; then
+            echo "$KS" | base64 -d > ~/.android/debug.keystore
+            echo "Saved key used"
+          else
+            keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 36500 -dname "CN=NextLevel,O=NextLevel,C=IR"
+            base64 -w0 ~/.android/debug.keystore > keystore.b64
+            echo "::warning::NEW signing key created. Save keystore.b64 from Artifacts as secret NLM_KEYSTORE_B64"
+          fi
+        working-directory: nlm
+      - run: chmod +x gradlew && ./gradlew assembleDebug
+        working-directory: nlm/android
+      - name: Upload new key (only if just created)
+        if: ${{ hashFiles('nlm/keystore.b64') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: keystore-SAVE-THIS
+          path: nlm/keystore.b64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: next-level-manager-apk
+          path: nlm/android/app/build/outputs/apk/debug/app-debug.apk
